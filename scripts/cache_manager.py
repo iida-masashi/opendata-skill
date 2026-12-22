@@ -9,6 +9,24 @@ from typing import Any, cast
 
 import polars as pl
 
+# Windows では、置換先を他者（ウイルススキャナ・インデクサ・別プロセスの読み込み）が
+# 開いている間、os.replace が PermissionError になる。短い待機を挟んで再試行する（合計約1.3秒）。
+_REPLACE_RETRY_DELAYS = (0.01, 0.02, 0.04, 0.08, 0.16, 0.32, 0.64)
+
+
+def _retry_sleep(seconds: float) -> None:
+    time.sleep(seconds)
+
+
+def _replace_with_retry(src: Path, dst: Path) -> None:
+    for delay in _REPLACE_RETRY_DELAYS:
+        try:
+            src.replace(dst)
+            return
+        except PermissionError:
+            _retry_sleep(delay)
+    src.replace(dst)
+
 
 class CacheManager:
     """
@@ -39,10 +57,13 @@ class CacheManager:
         tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
         try:
             write(tmp)
-            tmp.replace(path)
+            _replace_with_retry(tmp, path)
         finally:
-            if tmp.exists():
-                tmp.unlink()
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError as e:
+                # 後始末の失敗で本来の例外を上書きしない
+                logging.warning(f"Failed to remove temporary cache file {tmp}: {e}")
 
     def _save_metadata(self) -> None:
         # 呼び出し元がロックを保持していること
