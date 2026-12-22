@@ -118,6 +118,59 @@ def fetch_open_meteo(
     return df
 
 
+def _ensemble_stats(
+    sec_data: dict[str, Any], var_list: list[str], model: str, section: str
+) -> list[dict[str, Any]]:
+    """時刻ごとにメンバー (var, var_member01, ...) の平均・標準偏差・分位点を集計する。"""
+    times = sec_data.get("time", [])
+    n_rows = len(times)
+    rows: list[dict[str, Any]] = []
+    for idx in range(n_rows):
+        row: dict[str, Any] = {
+            "date": str(times[idx]),
+            "time": str(times[idx]),
+            "model": model,
+            "type": section,
+        }
+        for v_idx, var in enumerate(var_list):
+            member_cols = [
+                k for k in sec_data
+                if k == var or k.startswith(f"{var}_member")
+            ]
+            vals: list[float] = []
+            for mc in member_cols:
+                col_vals = sec_data.get(mc, [])
+                if idx < len(col_vals) and col_vals[idx] is not None:
+                    vals.append(float(col_vals[idx]))
+            if vals:
+                vals.sort()
+                mean_val = sum(vals) / len(vals)
+                variance = sum((x - mean_val) ** 2 for x in vals) / len(vals)
+                std_val = math.sqrt(variance)
+                row[f"{var}_mean"] = mean_val
+                row[f"{var}_std"] = std_val
+                row[f"{var}_p10"] = _percentile(vals, 0.10)
+                row[f"{var}_p50"] = _percentile(vals, 0.50)
+                row[f"{var}_p90"] = _percentile(vals, 0.90)
+                row[f"{var}_min"] = vals[0]
+                row[f"{var}_max"] = vals[-1]
+                if v_idx == 0:
+                    row["value"] = mean_val
+            else:
+                row[f"{var}_mean"] = None
+                row[f"{var}_std"] = None
+                row[f"{var}_p10"] = None
+                row[f"{var}_p50"] = None
+                row[f"{var}_p90"] = None
+                row[f"{var}_min"] = None
+                row[f"{var}_max"] = None
+                if v_idx == 0:
+                    row["value"] = None
+        rows.append(row)
+
+    return rows
+
+
 def fetch_open_meteo_ensemble(
     latitude: float,
     longitude: float,
@@ -171,51 +224,80 @@ def fetch_open_meteo_ensemble(
     if n_rows == 0:
         return pl.DataFrame()
 
-    rows: list[dict[str, Any]] = []
-    for idx in range(n_rows):
-        row: dict[str, Any] = {
-            "date": str(times[idx]),
-            "time": str(times[idx]),
-            "model": model,
-            "type": section,
-        }
-        for v_idx, var in enumerate(var_list):
-            member_cols = [
-                k for k in sec_data
-                if k == var or k.startswith(f"{var}_member")
-            ]
-            vals: list[float] = []
-            for mc in member_cols:
-                col_vals = sec_data.get(mc, [])
-                if idx < len(col_vals) and col_vals[idx] is not None:
-                    vals.append(float(col_vals[idx]))
-            if vals:
-                vals.sort()
-                mean_val = sum(vals) / len(vals)
-                variance = sum((x - mean_val) ** 2 for x in vals) / len(vals)
-                std_val = math.sqrt(variance)
-                row[f"{var}_mean"] = mean_val
-                row[f"{var}_std"] = std_val
-                row[f"{var}_p10"] = _percentile(vals, 0.10)
-                row[f"{var}_p50"] = _percentile(vals, 0.50)
-                row[f"{var}_p90"] = _percentile(vals, 0.90)
-                row[f"{var}_min"] = vals[0]
-                row[f"{var}_max"] = vals[-1]
-                if v_idx == 0:
-                    row["value"] = mean_val
-            else:
-                row[f"{var}_mean"] = None
-                row[f"{var}_std"] = None
-                row[f"{var}_p10"] = None
-                row[f"{var}_p50"] = None
-                row[f"{var}_p90"] = None
-                row[f"{var}_min"] = None
-                row[f"{var}_max"] = None
-                if v_idx == 0:
-                    row["value"] = None
-        rows.append(row)
-
+    rows = _ensemble_stats(sec_data, var_list, model, section)
     df = pl.DataFrame(rows)
+    save_output(df, output_file)
+    return df
+
+
+def fetch_open_meteo_seasonal(
+    latitude: float,
+    longitude: float,
+    variables: str | Sequence[str] | None = None,
+    model: str = "ecmwf_seasonal_seamless",
+    daily: bool = False,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    output_file: str | None = None,
+) -> pl.DataFrame:
+    """
+    Open-Meteo Seasonal Forecast API から数か月先までの季節予報を取得する。APIキー不要。
+
+    - daily=False: 月次の平均値と平年偏差（API が返すアンサンブル平均）。
+      value は最初の変数（既定は月平均気温）。
+    - daily=True: 日次。メンバー間の mean/std/p10/p50/p90/min/max を集計する。
+    - 無償枠は非商用限定 (docs/DATA_SOURCE_TERMS.md)。
+    """
+    section = "daily" if daily else "monthly"
+    if variables is None:
+        var_list = (
+            ["temperature_2m_max", "temperature_2m_min", "precipitation_sum"]
+            if daily
+            else ["temperature_2m_mean", "temperature_2m_anomaly",
+                  "precipitation_mean", "precipitation_anomaly"]
+        )
+    elif isinstance(variables, str):
+        var_list = [v.strip() for v in variables.split(",") if v.strip()]
+    else:
+        var_list = [str(v).strip() for v in variables if str(v).strip()]
+    if not var_list:
+        raise ValueError("variables must not be empty")
+
+    params: dict[str, Any] = {
+        "latitude": latitude,
+        "longitude": longitude,
+        "models": model,
+        "timezone": "auto",
+        section: ",".join(var_list),
+    }
+    apply_date_range(params, start_date, end_date)
+
+    print(f"Fetching Open-Meteo Seasonal ({model}, Lat: {latitude}, Lon: {longitude}, {section})...")
+    data = request_open_meteo("https://seasonal-api.open-meteo.com/v1/seasonal", params)
+
+    if section not in data:
+        raise RuntimeError(f"Open-Meteo Seasonal response has no '{section}' data (keys: {sorted(data)})")
+    sec_data = data[section]
+
+    if daily:
+        df = pl.DataFrame(_ensemble_stats(sec_data, var_list, model, section))
+    else:
+        missing = [v for v in var_list if v not in sec_data]
+        if missing:
+            raise RuntimeError(f"Open-Meteo Seasonal response lacks variables: {missing}")
+        times = sec_data.get("time", [])
+        df = pl.DataFrame(
+            {
+                "date": [str(t) for t in times],
+                **{v: pl.Series(v, sec_data[v], dtype=pl.Float64, strict=False) for v in var_list},
+            }
+        )
+        df = df.with_columns(
+            pl.col(var_list[0]).alias("value"),
+            pl.lit(model).alias("model"),
+            pl.lit(section).alias("type"),
+        )
+
     save_output(df, output_file)
     return df
 
@@ -228,19 +310,30 @@ def main() -> None:
     parser.add_argument("--historical", action="store_true", help="Fetch historical data (archive API)")
     parser.add_argument("--daily", action="store_true", help="Fetch daily data instead of hourly")
     parser.add_argument("--ensemble", action="store_true", help="Fetch ensemble probabilistic forecast")
-    parser.add_argument("--model", default="icon_seamless", help="Ensemble weather model (default: icon_seamless)")
+    parser.add_argument("--model", help="Model for --ensemble / --seasonal")
+    parser.add_argument("--seasonal", action="store_true", help="Fetch seasonal forecast (monthly; --daily for daily)")
     parser.add_argument("--start", help="Start date (YYYY-MM-DD). Use together with --end")
     parser.add_argument("--end", help="End date (YYYY-MM-DD). Use together with --start")
 
     args = parser.parse_args()
     output_file = args.out
-    if args.ensemble:
+    if args.seasonal:
+        fetch_open_meteo_seasonal(
+            args.lat,
+            args.lon,
+            model=args.model or "ecmwf_seasonal_seamless",
+            daily=args.daily,
+            start_date=args.start,
+            end_date=args.end,
+            output_file=output_file or f"meteo_seasonal_{args.lat}_{args.lon}.csv",
+        )
+    elif args.ensemble:
         if not output_file:
             output_file = f"meteo_ensemble_{args.lat}_{args.lon}.csv"
         fetch_open_meteo_ensemble(
             args.lat,
             args.lon,
-            model=args.model,
+            model=args.model or "icon_seamless",
             daily=True if not args.historical else args.daily,
             start_date=args.start,
             end_date=args.end,

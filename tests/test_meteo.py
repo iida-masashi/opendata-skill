@@ -2,6 +2,7 @@
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import meteo_fetcher
 import polars as pl
 import pytest
 from meteo_fetcher import fetch_open_meteo, fetch_open_meteo_ensemble
@@ -240,3 +241,51 @@ def test_fetch_open_meteo_ensemble_computes_percentiles(
     called_url = mock_get.call_args[0][0]
     assert "ensemble-api.open-meteo.com" in called_url
 
+
+
+@patch("meteo_fetcher.requests.get")
+def test_seasonal_monthly_returns_value_from_first_variable(mock_get, make_response) -> None:
+    mock_get.return_value = make_response(
+        json={
+            "monthly": {
+                "time": ["2027-01-01", "2027-02-01"],
+                "temperature_2m_mean": [5.1, None],
+                "temperature_2m_anomaly": [0.4, 1],
+            }
+        }
+    )
+
+    df = meteo_fetcher.fetch_open_meteo_seasonal(
+        35.0, 139.0, variables="temperature_2m_mean,temperature_2m_anomaly"
+    )
+
+    assert df["value"].to_list() == [5.1, None]
+    assert df["temperature_2m_anomaly"].to_list() == [0.4, 1.0]
+    assert mock_get.call_args.args[0] == "https://seasonal-api.open-meteo.com/v1/seasonal"
+
+
+@patch("meteo_fetcher.requests.get")
+def test_seasonal_missing_variable_raises(mock_get, make_response) -> None:
+    mock_get.return_value = make_response(json={"monthly": {"time": ["2027-01-01"]}})
+
+    with pytest.raises(RuntimeError, match="lacks variables"):
+        meteo_fetcher.fetch_open_meteo_seasonal(35.0, 139.0)
+
+
+@patch("meteo_fetcher.requests.get")
+def test_seasonal_daily_aggregates_members(mock_get, make_response) -> None:
+    mock_get.return_value = make_response(
+        json={
+            "daily": {
+                "time": ["2027-01-01"],
+                "temperature_2m_max": [8.0],
+                "temperature_2m_max_member01": [10.0],
+                "temperature_2m_max_member02": [12.0],
+            }
+        }
+    )
+
+    df = meteo_fetcher.fetch_open_meteo_seasonal(35.0, 139.0, variables="temperature_2m_max", daily=True)
+
+    assert df["value"].to_list() == [10.0]
+    assert df["temperature_2m_max_p50"].to_list() == [10.0]

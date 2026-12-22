@@ -25,10 +25,10 @@
 
 FRED上の一部系列は第三者（S&P、ISM等）のライセンス対象です。系列ごとの利用条件に注意してください。
 
-### Open-Meteo（気象・大気質・洪水）
+### Open-Meteo（気象・季節予報・大気質・洪水）
 `meteo_fetcher` / `air_quality_fetcher` / `river_fetcher` が使用。
 
-- 無償APIは**非商用利用限定**です。商用利用には有償プランの契約が必要です。
+- 無償APIは**非商用利用限定**です。商用利用には有償プランの契約が必要です。営利企業の社内調査も商用扱いになりうるので、業務で使う前に [利用規約](https://open-meteo.com/en/terms) を確認してください。
 - データは CC BY 4.0。出典表記（例：「Weather data by Open-Meteo.com」）が必要です。
 - 大気質データは Copernicus CAMS 由来、洪水データは GloFAS（Copernicus EMS）由来のため、Copernicus の帰属表示（例：「Contains modified Copernicus Atmosphere Monitoring Service information」）も推奨されます。
 
@@ -41,7 +41,8 @@ FRED上の一部系列は第三者（S&P、ISM等）のライセンス対象で�
 | ソース | フェッチャー | キー | 利用条件の要点 |
 |---|---|---|---|
 | e-Stat API | `estat_fetcher` ほか | `ESTAT_API_KEY` | 上記の必須表記＋統計名の出典明記 |
-| 内閣府 祝日CSV | `holiday_fetcher` | 不要 | 公開データ。出典明記を推奨 |
+| 内閣府 祝日CSV | `holiday_fetcher` / `calendar_fetcher` | 不要 | 公開データ。出典明記を推奨 |
+| 観光庁 宿泊旅行統計調査 | `accommodation_fetcher` | 不要 | 公開データ。出典明記と加工した旨の記載を推奨。利用条件は観光庁サイトで確認 |
 | 国税庁 法人番号Web-API | `corp_fetcher` | `CORP_API_KEY` | 利用規約に同意しアプリケーションIDを取得。出典明記 |
 | 日本銀行 時系列統計 | `boj_fetcher` / `official_fx_fetcher` | 不要 | 出典明記（「日本銀行時系列統計データ検索サイト」） |
 | 不動産情報ライブラリ（国交省） | `mlit_fetcher` | `MLIT_API_KEY` | 申請制。利用規約に従い出典明記 |
