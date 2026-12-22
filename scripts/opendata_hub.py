@@ -23,7 +23,8 @@ if str(_SCRIPTS_DIR) not in sys.path:
 
 # フェッチャーが送出するのはトップレベル `api_utils` のクラス。`scripts.api_utils` から import すると
 # 別モジュール扱いで別クラスになり except で捕まらないため、利用者向けにここから公開する。
-from api_utils import MissingApiKeyError  # noqa: E402
+from api_utils import MissingApiKeyError, default_date_range  # noqa: E402
+from time_align import parse_dates  # noqa: E402
 
 __all__ = ["MissingApiKeyError", "OpenDataHub"]
 
@@ -124,6 +125,33 @@ class OpenDataHub:
         return self._cached_fetch(
             "meteo", "fetch_open_meteo_ensemble", "weather_ensemble",
             call, 6, call,
+        )
+
+    def get_weather_seasonal(
+        self,
+        lat: float,
+        lon: float,
+        variables: str | Sequence[str] | None = None,
+        model: str = "ecmwf_seasonal_seamless",
+        daily: bool = False,
+        start_date: str | None = None,
+        end_date: str | None = None,
+        **kwargs: Any,
+    ) -> pl.DataFrame:
+        """Open-Meteo 季節予報（月次の平均・偏差、daily=True で日次の確率分布）を取得する"""
+        call = {
+            "latitude": lat,
+            "longitude": lon,
+            "variables": list(variables) if isinstance(variables, (list, tuple)) else variables,
+            "model": model,
+            "daily": daily,
+            "start_date": start_date,
+            "end_date": end_date,
+            **kwargs,
+        }
+        return self._cached_fetch(
+            "meteo", "fetch_open_meteo_seasonal", "weather_seasonal",
+            call, 24, call,
         )
 
     def get_economic(
@@ -553,6 +581,44 @@ class OpenDataHub:
             df = self._filter_estat_text(df, country)
         return df
 
+    def get_consumer_confidence(self, **kwargs: Any) -> pl.DataFrame:
+        """消費者態度指数（月次）を e-Stat の景気動向指数の個別系列から取得する。"""
+        df = self.get_estat(stats_data_id="0003446462", cdCat01="1060", **kwargs)
+        return self._monthly_numeric(df)
+
+    FUEL_ITEM_CODES = {"gasoline": "07301", "kerosene": "03701"}
+
+    def get_fuel_price(self, fuel: str = "gasoline", area: str = "13100", **kwargs: Any) -> pl.DataFrame:
+        """ガソリン（円/L）・灯油（円/18L）の月次小売価格を小売物価統計調査から取得する。
+
+        area は e-Stat の地域コード（既定 13100 = 東京都特別区部）。
+        """
+        if fuel not in self.FUEL_ITEM_CODES:
+            raise ValueError(f"fuel must be one of {list(self.FUEL_ITEM_CODES)}, got {fuel!r}")
+        df = self.get_estat(
+            stats_data_id="0003421913", cdCat02=self.FUEL_ITEM_CODES[fuel], cdArea=area, **kwargs
+        )
+        return self._monthly_numeric(df)
+
+    @staticmethod
+    def _monthly_numeric(df: pl.DataFrame) -> pl.DataFrame:
+        """e-Stat の '2026年9月' 表記と文字列の値を Date / Float にして日付順に並べる。"""
+        if df.is_empty():
+            return df
+        return df.with_columns(
+            parse_dates(df["date"]).alias("date"),
+            pl.col("value").cast(pl.Float64),
+        ).sort("date")
+
+    def get_accommodation_nights(
+        self, area: str = "全国", guest: str = "total", **kwargs: Any
+    ) -> pl.DataFrame:
+        """延べ宿泊者数（人泊、月次）を観光庁の推移表から取得する。guest は total / japanese / foreign。"""
+        call = {"area": area, "guest": guest, **kwargs}
+        return self._cached_fetch(
+            "accommodation", "fetch_accommodation_data", "accommodation", call, 168, call
+        )
+
     def get_retail_sales(self, **kwargs: Any) -> pl.DataFrame:
         """経産省 商業動態統計（業態別・商品別小売販売額・月次）を e-Stat 経由で取得する"""
         return self.get_estat(stats_data_id="0003355268", **kwargs)
@@ -606,6 +672,14 @@ class OpenDataHub:
     def get_holiday(self, **kwargs: Any) -> pl.DataFrame:
         """内閣府 日本の国民の祝日データを取得する"""
         return self._cached_fetch("holiday", "fetch_japan_holidays", "holiday", kwargs, 720, kwargs)
+
+    def get_calendar_features(
+        self, start_date: str | None = None, end_date: str | None = None, **kwargs: Any
+    ) -> pl.DataFrame:
+        """日次カレンダー変数 (営業日・祝日・給料日・年金支給日・学校の長期休暇)"""
+        start_date, end_date = default_date_range(start_date, end_date, 365)
+        call = {"start_date": start_date, "end_date": end_date, **kwargs}
+        return self._cached_fetch("calendar", "fetch_calendar_features", "calendar", call, 720, call)
 
     def get_events(self, year: int | None = None, country_code: str = "JP", **kwargs: Any) -> pl.DataFrame:
         """国別の祝日・カレンダーイベントフラグを取得する (Nager.Date API)"""

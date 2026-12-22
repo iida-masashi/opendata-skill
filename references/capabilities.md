@@ -30,6 +30,9 @@
 *   **Open-Meteo (`meteo_fetcher.py`)**
     *   **取得データ**: 過去の気象データ（ERA5アーカイブ）、確定予報（1時間ごと／日次）、および **アンサンブル気象予報（`fetch_open_meteo_ensemble` / `hub.get_weather_ensemble()`）**。
     *   **特徴**: APIキー不要で高精度な座標指定が可能。アンサンブル予報は複数メンバー（ICON/GFS/ECMWF等）から気温・降水量の **P10 / P50 / P90 分位点・平均・標準偏差** を算出し、確率的需要予測や安全在庫の算出に直接利用可能。
+*   **Open-Meteo Seasonal (`meteo_fetcher.py`)**
+    *   **取得データ**: 約半年先までの季節予報。月次の平均気温・降水と平年偏差、`daily=True` で日次の P10 / P50 / P90。
+    *   **特徴**: APIキー不要（無償枠は非商用限定）。`hub.get_weather_seasonal()`。
 *   **Open-Meteo Air Quality (`air_quality_fetcher.py`)**
     *   **取得データ**: 大気質データ。PM2.5、NO2、オゾン濃度など。`hub.get_air_quality()`。
 *   **TEPCO (`power_fetcher.py`)**
@@ -64,6 +67,10 @@
 *   **Events / Holidays (`events_fetcher.py` / `holiday_fetcher.py`)**
     *   **取得データ**: 日本の国民の祝日情報、商業イベント・地域のイベントスケジュール。`hub.get_events()`, `hub.get_holiday()`。
 
+*   **カレンダー変数 (`calendar_fetcher.py`)**
+    *   **取得データ**: 日次の営業日・祝日・給料日・年金支給日・学校の長期休暇フラグ。祝日が公表されている翌年末まで。
+    *   **特徴**: 学校の休暇は目安の期間（`school_holidays` で変更可）。`hub.get_calendar_features(start, end, payday=25)`。
+
 ### 5. 🎯 先行指標・SCリスク (Leading Indicators & SC Risk)
 需要予測モデルの外生変数として最も効く「先行指標」と、サプライチェーン断絶リスクを構造化データで捕捉します。
 
@@ -97,6 +104,17 @@
 *   **JNTO 訪日外客数 (e-Stat `0003449064`)**
     *   **取得データ**: 港別 入国外国人の国籍・地域別人数。月次。
     *   **特徴**: インバウンド需要のドライバー。`hub.get_inbound_visitors()` (港×国籍粒度→港次元で集計)。
+
+*   **消費者態度指数 (e-Stat `0003446462`)**
+    *   **取得データ**: 消費者態度指数（月次）。景気動向指数の個別系列から取得。
+    *   **特徴**: `hub.get_consumer_confidence()` (要ESTAT_API_KEY)。
+*   **ガソリン・灯油の小売価格 (e-Stat `0003421913`)**
+    *   **取得データ**: 小売物価統計調査の月次価格（ガソリンは円/L、灯油は円/18L）。週次データではない。
+    *   **特徴**: `hub.get_fuel_price("gasoline" | "kerosene", area="13100")` (要ESTAT_API_KEY)。
+
+*   **延べ宿泊者数 (`accommodation_fetcher.py`)**
+    *   **取得データ**: 観光庁「宿泊旅行統計調査」の推移表。月次の延べ宿泊者数（全国・都道府県別、日本人・外国人の別）。2026年分は速報値（`is_preliminary`）。
+    *   **特徴**: APIキー不要。2026年1月調査から層化基準が変わり、前後の比較には段差が含まれる可能性がある。`hub.get_accommodation_nights("北海道", guest="foreign")`。
 
 ### 6. 🌾 業界特化データ (Industry-Specific)
 
