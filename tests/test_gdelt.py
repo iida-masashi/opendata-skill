@@ -1,4 +1,5 @@
 """Tests for gdelt_fetcher.py (GDELT 2.0 - APIキー不要、実API)."""
+import json
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -110,3 +111,22 @@ def test_non_json_error_text_is_not_parsed_as_rows(mock_get: MagicMock, body: st
 
     with pytest.raises(RuntimeError, match="too short"):
         fetch_gdelt_data(query="a")
+
+
+@patch("gdelt_fetcher.requests.get")
+def test_nested_columns_are_saved_as_json_in_csv(mock_get: MagicMock, tmp_path: Path, make_response) -> None:
+    """timelinevolinfo の toparts (記事リスト) は CSV では JSON 文字列、戻り値ではネスト型のまま。"""
+    toparts = [{"url": "https://example.com/1", "title": '港湾, "閉鎖"'}]
+    payload = {"timeline": [{"data": [
+        {"date": "20260101T000000Z", "value": 0.5, "toparts": toparts},
+        {"date": "20260102T000000Z", "value": 0.0, "toparts": []},
+    ]}]}
+    mock_get.return_value = make_response(text=json.dumps(payload))
+
+    out = tmp_path / "gdelt_nested.csv"
+    df = fetch_gdelt_data(query="test", output_file=str(out))
+
+    assert df["toparts"].to_list() == [toparts, []]
+    saved = pl.read_csv(out)
+    assert [json.loads(v) for v in saved["toparts"]] == [toparts, []]
+    assert saved["value"].to_list() == [0.5, 0.0]

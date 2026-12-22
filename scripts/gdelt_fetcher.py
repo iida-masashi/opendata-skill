@@ -1,4 +1,5 @@
 import argparse
+import json
 
 import polars as pl
 import requests  # noqa: F401 - テストが gdelt_fetcher.requests.get を patch する
@@ -89,7 +90,14 @@ def fetch_gdelt_data(
     if "date" in df.columns:
         df = df.with_columns(pl.col("date").cast(pl.Utf8))
 
-    save_output(df, output_file)
+    # timelinevolinfo の toparts (記事リスト) などのネスト列は CSV に書けないため、
+    # CSV に渡すコピーだけ JSON 文字列にする（戻り値の型は保つ）。
+    nested = [c for c, dt in df.schema.items() if isinstance(dt, (pl.List, pl.Struct))]
+    csv_df = df.with_columns(
+        pl.Series(c, [None if v is None else json.dumps(v, ensure_ascii=False) for v in df[c].to_list()], dtype=pl.Utf8)
+        for c in nested
+    )
+    save_output(csv_df, output_file)
     return df
 
 
