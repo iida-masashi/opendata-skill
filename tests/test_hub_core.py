@@ -1,5 +1,6 @@
 """Hub 中核の不具合の回帰テスト（sys.exit / モジュール再実行 / レート制限 / キャッシュ並列 / 失敗の可視化）。"""
 import json
+import sys
 import threading
 import time
 import urllib.error
@@ -10,6 +11,7 @@ import polars as pl
 import pytest
 from api_utils import MissingApiKeyError, _is_transient, rate_limited, require_api_key
 
+from scripts import cache_manager
 from scripts.cache_manager import CacheManager
 from scripts.opendata_hub import OpenDataHub
 
@@ -83,7 +85,7 @@ def test_urllib_http_4xx_is_not_transient() -> None:
     assert _is_transient(urllib.error.URLError("dns")) is True
 
 
-def test_cache_concurrent_sets_keep_metadata_valid(tmp_path: Path) -> None:
+def test_cache_concurrent_sets_keep_metadata_valid(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     cm = CacheManager(cache_dir=str(tmp_path / "c"))
     df = pl.DataFrame({"value": [1.0, 2.0]})
     errors: list[BaseException] = []
@@ -101,10 +103,69 @@ def test_cache_concurrent_sets_keep_metadata_valid(tmp_path: Path) -> None:
     for t in threads:
         t.join()
     assert not errors
+    assert "Failed to save cache" not in caplog.text
     meta = json.loads((tmp_path / "c" / "cache_metadata.json").read_text(encoding="utf-8"))
     assert len(meta) == 80
     reloaded = CacheManager(cache_dir=str(tmp_path / "c"))
     assert reloaded.get("src", {"i": 3, "j": 7}) is not None
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="開いているファイルへの置換が失敗するのは Windows のみ")
+def test_cache_set_survives_target_held_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """他者（ウイルススキャナや別プロセスの読み込み）が置換先を開いていても、閉じられれば保存できる。"""
+    cm = CacheManager(cache_dir=str(tmp_path / "c"))
+    df = pl.DataFrame({"value": [1.0]})
+    cm.set("src", {"i": 0}, df)
+
+    with cm.metadata_file.open(encoding="utf-8") as held:
+        # 時間に依存させないため、再試行の待機が呼ばれた時点でハンドルを閉じる
+        monkeypatch.setattr(cache_manager, "_retry_sleep", lambda s: held.close(), raising=False)
+        cm.set("src", {"i": 1}, df)
+
+    assert "Failed to save cache" not in caplog.text
+    assert CacheManager(cache_dir=str(tmp_path / "c")).get("src", {"i": 1}) is not None
+
+
+def test_cache_set_retries_transient_permission_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    cm = CacheManager(cache_dir=str(tmp_path / "c"))
+    real_replace = Path.replace
+    failures = {".parquet": 2, ".json": 2}
+
+    def flaky_replace(self: Path, target: Path) -> Path:
+        if failures.get(target.suffix, 0) > 0:
+            failures[target.suffix] -= 1
+            raise PermissionError(13, "Access is denied")
+        return real_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", flaky_replace)
+    monkeypatch.setattr(cache_manager, "_retry_sleep", lambda s: None, raising=False)
+    cm.set("src", {"i": 1}, pl.DataFrame({"value": [1.0]}))
+
+    assert "Failed to save cache" not in caplog.text
+    assert CacheManager(cache_dir=str(tmp_path / "c")).get("src", {"i": 1}) is not None
+
+
+def test_cache_set_gives_up_on_persistent_permission_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """解消しないアクセス拒否は有限回で諦めて警告し、一時ファイルを残さない。"""
+    cm = CacheManager(cache_dir=str(tmp_path / "c"))
+    waits: list[float] = []
+
+    def denied(self: Path, target: Path) -> Path:
+        raise PermissionError(13, "Access is denied")
+
+    monkeypatch.setattr(Path, "replace", denied)
+    monkeypatch.setattr(cache_manager, "_retry_sleep", waits.append, raising=False)
+    cm.set("src", {"i": 1}, pl.DataFrame({"value": [1.0]}))
+
+    assert "Failed to save cache" in caplog.text
+    assert waits and sum(waits) <= 2.0
+    assert list((tmp_path / "c").glob("*.tmp")) == []
 
 
 def test_cli_entry_converts_exception_to_exit_code(capsys: pytest.CaptureFixture[str]) -> None:
